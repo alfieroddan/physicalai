@@ -65,6 +65,23 @@ Fields:
 | `postprocessors` | list[`ComponentSpec`] | Postprocessing pipeline            |
 | `callbacks`      | list[`ComponentSpec`] | Inference lifecycle callbacks      |
 
+### Relative joint actions
+
+Place `absolute_actions` **after** denormalization when a model predicts offsets from its input joint state:
+
+```yaml
+postprocessors:
+  - type: denormalize
+    artifact: stats.safetensors
+  - type: absolute_actions
+    relative_mask: [true, false]
+```
+
+`relative_mask` follows the action and state vector order. `true` adds the same raw joint position to every
+step in the chunk; `false` leaves the denormalized output unchanged (for example, gripper targets). Runtime
+passes a snapshot of the `state` array from the current inference request, taken before preprocessing.
+The resulting `action` chunk contains absolute targets and needs no conversion by the robot driver.
+
 ## Hardware
 
 ```yaml
