@@ -29,6 +29,7 @@ nav:
       - Overview: how-to/README.md
       - Runtime:
           - Run a Policy on a Robot: how-to/runtime/run-policy-on-robot.md
+          - Run Inference Remotely: how-to/runtime/run-inference-remotely.md
           - Use Execution Modes: how-to/runtime/use-execution-modes.md
           - Add Runtime Callbacks: how-to/runtime/add-runtime-callbacks.md
           - Share a Robot Across Processes: how-to/runtime/share-a-robot.md
@@ -42,6 +43,7 @@ nav:
           - Instantiate Components: how-to/config/instantiate-components.md
       - CLI:
           - Run: how-to/cli/run.md
+          - Diagnose USB Connections: how-to/cli/doctor.md
   - Explanation:
       - Overview: explanation/README.md
       - Architecture: explanation/architecture.md
@@ -55,6 +57,7 @@ nav:
   - Reference:
       - Overview: reference/README.md
       - CLI: reference/cli.md
+      - Diagnostics API: reference/diagnostics-api.md
       - Config Schema: reference/config-schema.md
       - Manifest Schema: reference/manifest-schema.md
       - Inference API: reference/inference-api.md

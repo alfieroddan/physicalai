@@ -8,7 +8,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from physicalai.inference.constants import IMAGE_MASKS, IMAGES, STATE, TASK
+from physicalai.inference.constants import IMAGE_MASKS, IMAGES, NOISE, STATE, TASK
 
 from .base import Preprocessor
 
@@ -25,20 +25,34 @@ class Pi05Preprocessor(Preprocessor):
 
     Tokenization is handled separately (e.g. by ``HFTokenizer``).
 
+    When ``noise_shape`` is set, it also draws the flow-matching start noise,
+    ``N(0, 1)`` of shape ``(batch, *noise_shape)``, fresh on every call. This
+    supports exports with an explicit noise input, including those exported to
+    work around repeated GPU random values before OpenVINO 2026.5. Such exports
+    still require external noise on newer runtimes. Noise already present in
+    the inputs is kept, which makes a run reproducible.
+
     Args:
         image_resolution: Target (height, width) for images.
         empty_cameras: Number of extra -1-filled camera slots to append.
+        noise_shape: Per-sample ``(chunk_size, max_action_dim)`` of the start
+            noise, or ``None`` for exports that sample it inside the graph.
+        seed: Seed for the noise generator. ``None`` draws a fresh seed.
     """
 
     def __init__(
         self,
         image_resolution: tuple[int, int] = (224, 224),
         empty_cameras: int = 0,
+        noise_shape: tuple[int, int] | None = None,
+        seed: int | None = None,
     ) -> None:
         """Initialize the Pi0.5 preprocessor."""
         super().__init__()
         self._image_resolution = image_resolution
         self._empty_cameras = empty_cameras
+        self._noise_shape = tuple(noise_shape) if noise_shape is not None else None
+        self._rng = np.random.default_rng(seed)
 
     def __call__(self, inputs: dict[str, np.ndarray | list[str]]) -> dict[str, np.ndarray | list[str]]:
         """Preprocess images and text for Pi0.5 inference.
@@ -49,11 +63,14 @@ class Pi05Preprocessor(Preprocessor):
                 (numpy array of shape ``(batch, state_dim)``).
 
         Returns:
-            Updated dict with:
+            A shallow copy of the inputs with:
             - ``images``: stacked ``(n_cameras, batch, C, H, W)`` float32 array
             - ``image_masks``: stacked ``(n_cameras, batch)`` bool array
             - ``task``: list of formatted prompt strings
+            - ``noise``: ``(batch, *noise_shape)`` float32 array, when
+              ``noise_shape`` is set and the inputs carry no noise
         """
+        inputs = inputs.copy()
         # --- images ---
         images, img_masks = self._preprocess_images(inputs)
 
@@ -87,6 +104,9 @@ class Pi05Preprocessor(Preprocessor):
             prompts.append(f"Task: {cleaned}, State: {state_str};\nAction: ")
 
         inputs[TASK] = prompts
+
+        if self._noise_shape is not None and NOISE not in inputs:
+            inputs[NOISE] = self._rng.standard_normal((state.shape[0], *self._noise_shape), dtype=np.float32)
 
         return inputs
 

@@ -18,8 +18,8 @@ from physicalai.config import export_config
 from physicalai.inference.adapters import adapter_registry, get_adapter
 from physicalai.inference.callbacks.base import Callback
 from physicalai.inference.component_factory import instantiate_component, resolve_artifact
-from physicalai.inference.constants import ACTION, STATE
-from physicalai.inference.data.features import InferenceFeature
+from physicalai.inference.constants import ACTION, IMAGES, RTC_INPUTS, STATE
+from physicalai.inference.data.features import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
 from physicalai.inference.manifest import ComponentSpec, Manifest
 from physicalai.inference.postprocessors.base import Postprocessor, StatePostprocessor
 from physicalai.inference.preprocessors.base import Preprocessor
@@ -35,10 +35,74 @@ if TYPE_CHECKING:
 # Restrict to safe characters to prevent "../" traversal attacks.
 _SAFE_POLICY_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.\-]*$", re.ASCII)
 
+# Added to the missing-input error when the missing input is an RTC input.
+_RTC_EXPORT_HINT = (
+    "This model was exported with real-time chunking (RTC). Run it with RTCExecution, which sends the RTC inputs,"
+    " or export it without RTC to use SyncExecution or AsyncExecution."
+)
+
 
 def _is_safe_policy_name(name: str) -> bool:
     """Return True if *name* matches ``[a-zA-Z0-9][a-zA-Z0-9-_.]*`` (ASCII only)."""
     return _SAFE_POLICY_NAME_RE.fullmatch(name) is not None
+
+
+def _training_camera_order(features: list[InferenceFeature]) -> list[str]:
+    """Return the camera names in the order the manifest declares them.
+
+    Exports list their visual features in training order, as ``images.<name>``
+    when there is more than one camera. A single camera has no order to keep.
+    """
+    prefix = f"{IMAGES}."
+    names = [
+        feature.name.removeprefix(prefix)
+        for feature in features
+        if feature.ftype == InferenceFeatureType.VISUAL and feature.name.startswith(prefix)
+    ]
+    return names if len(names) > 1 else []
+
+
+# NumPy dtype of each element type the manifest can declare for an RTC input.
+_RTC_DTYPES = {InferenceFeatureDtype.FLOAT32: np.dtype(np.float32), InferenceFeatureDtype.INT64: np.dtype(np.int64)}
+
+
+def _as_declared(name: str, value: Any, features: list[InferenceFeature]) -> Any:  # noqa: ANN401
+    """Return the RTC input ``value`` as the manifest's input features declare it.
+
+    Unchanged when they do not declare it. ONNX Runtime rejects NumPy scalars
+    such as ``np.int64(0)``, so scalars become rank-0 arrays. A float array
+    becomes the declared float type (manifest stats turn float32 inputs into
+    float64) and an int array the declared int type. Anything else is left to
+    the backend.
+
+    Raises:
+        ValueError: If a float value does not fit the declared type (overflow).
+    """
+    dtype = next((_RTC_DTYPES.get(feature.dtype) for feature in features if feature.name == name), None)
+    if dtype is None:
+        return value
+    if isinstance(value, np.generic):
+        value = np.asarray(value)
+    if not isinstance(value, np.ndarray) or value.dtype == dtype or value.dtype.kind != dtype.kind:
+        return value
+    with np.errstate(over="ignore"):  # overflow is checked just below
+        cast = value.astype(dtype)
+    if not np.array_equal(np.isfinite(cast), np.isfinite(value)):
+        msg = f"Input '{name}' has {value.dtype} values outside the range of the declared {dtype}"
+        raise ValueError(msg)
+    return cast
+
+
+def _with_keys_in_order(mapping: dict[str, Any], keys: list[str]) -> dict[str, Any]:
+    """Return a copy of *mapping* whose *keys* appear in the given order.
+
+    The keys keep the positions they had among the other entries; only which
+    key sits in each of those positions changes.
+    """
+    wanted = set(keys)
+    in_order = iter(keys)
+    slots = [next(in_order) if key in wanted else key for key in mapping]
+    return {key: mapping[key] for key in slots}
 
 
 @export_config(class_path="physicalai.inference.InferenceModel", scalar_var_kwargs=True)
@@ -161,6 +225,8 @@ class InferenceModel:
         )
         self.input_features: list[InferenceFeature] = self._load_features(self.manifest.model.input_features)
         self.output_features: list[InferenceFeature] = self._load_features(self.manifest.model.output_features)
+        self._camera_order = _training_camera_order(self.input_features)
+        self._warned_camera_mismatch = False
 
         self.callbacks: list[Callback] = (
             callbacks if callbacks is not None else self._load_callbacks(self.manifest.model.callbacks)
@@ -289,6 +355,7 @@ class InferenceModel:
                 raise ValueError(msg)
             raw_state = state.copy()
 
+        inputs = self._order_cameras(inputs)
         for preprocessor in self.preprocessors:
             inputs = preprocessor(inputs)
 
@@ -359,7 +426,7 @@ class InferenceModel:
     def reset(self) -> None:
         """Reset policy state for new episode.
 
-        Clears runner internal state (e.g. action queues) and
+        Clears runner internal state, action buffer, adapter episode state, and
         notifies all callbacks.
         Call this at the start of each episode.
 
@@ -374,6 +441,7 @@ class InferenceModel:
         """
         self.runner.reset()
         self._action_buffer.clear()
+        self.adapter.reset()
         for callback in self.callbacks:
             callback.on_reset()
 
@@ -421,12 +489,53 @@ class InferenceModel:
         """Close the model when the context manager exits."""
         self.close()
 
+    def _order_cameras(self, inputs: dict[str, Any]) -> dict[str, Any]:
+        """Put the observation's cameras in the order the policy was trained on.
+
+        Preprocessors such as Pi0.5's stack cameras in observation order, so an
+        observation that lists the same cameras in another order would silently
+        feed each image to the wrong camera slot. The manifest's input features
+        name the cameras in training order.
+
+        Args:
+            inputs: Observation with cameras under ``images.<name>`` keys or a
+                nested ``images`` dict.
+
+        Returns:
+            The observation with its cameras in training order, or ``inputs``
+            itself when they already are or do not match the trained cameras.
+        """
+        if not self._camera_order:
+            return inputs
+        nested = inputs.get(IMAGES)
+        prefix = "" if isinstance(nested, dict) else f"{IMAGES}."
+        images = nested if isinstance(nested, dict) else inputs
+        names = [key.removeprefix(prefix) for key in images if key.startswith(prefix) and "is_pad" not in key]
+        if names == self._camera_order:
+            return inputs
+        if set(names) != set(self._camera_order):
+            if not self._warned_camera_mismatch:
+                logger.warning(
+                    "Observation cameras {} do not match the trained cameras {}; using the observation order.",
+                    sorted(names),
+                    self._camera_order,
+                )
+                self._warned_camera_mismatch = True
+            return inputs
+        ordered = _with_keys_in_order(images, [f"{prefix}{name}" for name in self._camera_order])
+        return {**inputs, IMAGES: ordered} if isinstance(nested, dict) else ordered
+
     def _prepare_inputs(self, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         """Flatten and filter input dict for the adapter.
 
         Flattens nested dicts using dot notation (e.g., ``{"obs": {"image": x}}``
         becomes ``{"obs.image": x}``), then filters to only the keys the adapter
-        expects.
+        expects. Only the four RTC inputs are converted, and only when the
+        manifest's ``input_features`` declare them: NumPy scalars become rank-0
+        arrays, a float array becomes the declared float type (stats in float64
+        would otherwise turn the float32 tail into float64, which ONNX Runtime
+        rejects), and an int array the declared int type. Every other input
+        reaches the adapter unchanged.
 
         Args:
             inputs: Input dict mapping names to arrays. Values
@@ -465,9 +574,14 @@ class InferenceModel:
             filtered: dict[str, np.ndarray] = {}
             for k in expected:
                 if k in flat_inputs:
-                    filtered[k] = flat_inputs[k]
+                    value = flat_inputs[k]
+                    if k in RTC_INPUTS:
+                        value = _as_declared(k, value, self.input_features)
+                    filtered[k] = value
                 else:
                     msg = f"Expected input '{k}' not found in inputs.\nAvailable keys: {list(flat_inputs.keys())}"
+                    if k in RTC_INPUTS:
+                        msg += f"\n{_RTC_EXPORT_HINT}"
                     raise KeyError(msg)
 
             return filtered
@@ -575,7 +689,7 @@ class InferenceModel:
             if len(parts) >= min_parts_for_module_extraction:
                 return parts[-2]
 
-        model_files = list(self.export_dir.glob("*.*"))
+        model_files = sorted(self.export_dir.glob("*.*"))
         if model_files:
             name = model_files[0].stem
             for suffix in ["_policy", "_model"]:
@@ -632,16 +746,28 @@ class InferenceModel:
     def _get_model_path(self) -> Path:
         """Get path to model file based on backend.
 
-        Uses extensions registered in
-        :data:`~physicalai.inference.adapters.backend_registry` to locate
-        the artifact, in registration order.
+        Prefers the filename the manifest declares for this backend in
+        ``model.artifacts`` so the loaded model is exactly the reviewed
+        artifact. Only when the manifest declares none does it fall back to
+        ``<policy_name><ext>`` and then to a search of the export directory,
+        using extensions registered in
+        :data:`~physicalai.inference.adapters.backend_registry`.
 
         Returns:
             Path to model file.
 
         Raises:
-            FileNotFoundError: If no matching model file is found.
+            FileNotFoundError: If the declared artifact is missing, or no
+                matching model file is found.
         """
+        declared = self.manifest.model.artifacts.get(self.backend)
+        if declared:
+            model_path = self._resolve_export_path(declared)
+            if not model_path.exists():
+                msg = f"Model artifact {declared!r} declared in the manifest is missing from {self.export_dir}"
+                raise FileNotFoundError(msg)
+            return model_path
+
         extensions = adapter_registry.extensions_of(self.backend)
 
         if self.policy_name:
@@ -651,13 +777,45 @@ class InferenceModel:
                     return model_path
 
         for ext in extensions:
-            files = list(self.export_dir.glob(f"*{ext}"))
+            files = sorted(self.export_dir.glob(f"*{ext}"))
             if files:
                 return files[0]
 
         ext_str = " or ".join(extensions)
         msg = f"No {ext_str} model file found in {self.export_dir}"
         raise FileNotFoundError(msg)
+
+    def _resolve_export_path(self, name: str) -> Path:
+        r"""Resolve a manifest-declared filename against the export directory.
+
+        The check is lexical and uses the parts of *name* as the current
+        platform parses them: a rooted or drive-qualified name (any non-empty
+        :attr:`~pathlib.PurePath.anchor`) or a ``".."`` component is rejected,
+        so the returned path always lies inside the export directory by name.
+        On Windows this rejects names such as ``\Windows\model.xml``; on POSIX
+        a backslash is an ordinary filename character, so such a name is one
+        literal file inside the export directory.
+
+        The result is deliberately not resolved: in a Hugging Face Hub snapshot
+        the artifact is a symlink into a sibling ``blobs/`` store, and following
+        it would reject every downloaded model. This matches
+        :func:`~physicalai.inference.component_factory.resolve_artifact`.
+
+        Returns:
+            The absolute path to the artifact inside the export directory.
+
+        Raises:
+            ValueError: If *name* escapes the export directory or names the
+                export directory itself (for example ``"."``).
+        """
+        relative = Path(name)
+        if relative.anchor or ".." in relative.parts:
+            msg = f"Model artifact {name!r} escapes the export directory"
+            raise ValueError(msg)
+        if not relative.parts:
+            msg = f"Model artifact {name!r} does not name a file in the export directory"
+            raise ValueError(msg)
+        return self.export_dir.resolve() / relative
 
     def __repr__(self) -> str:
         """Return string representation of the model."""

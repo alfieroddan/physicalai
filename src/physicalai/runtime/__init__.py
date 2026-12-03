@@ -16,6 +16,8 @@ Public API::
     from physicalai.runtime import ConsoleCallback, JsonlCallback, AsyncCallback, RerunCallback
 """
 
+from __future__ import annotations
+
 from physicalai.runtime.action_sources import ActionSource, PolicySource, TeleopSource
 from physicalai.runtime.callbacks import (
     AsyncCallback,
@@ -31,6 +33,7 @@ from physicalai.runtime.execution import (
     AsyncExecution,
     ChunkedActionQueue,
     Execution,
+    ExecutionModeError,
     RTCActionQueue,
     RTCExecution,
     SyncExecution,
@@ -49,6 +52,7 @@ __all__ = [
     "ChunkedActionQueue",
     "ConsoleCallback",
     "Execution",
+    "ExecutionModeError",
     "InferenceEvent",
     "JsonlCallback",
     "LerpSmoother",

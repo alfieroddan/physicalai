@@ -4,7 +4,7 @@
 """Real-Time Chunking (RTC) execution strategy.
 
 Runs inference in a background daemon thread, injecting RTC-specific
-inputs (noise, prev_chunk_left_over, inference_delay, etc.) and
+inputs (prev_chunk_left_over, inference_delay, etc.) and
 managing a dual-track action queue for continuous robot control.
 """
 
@@ -28,7 +28,7 @@ from physicalai.inference.constants import (
     RTC_MAX_GUIDANCE_WEIGHT,
     STATE,
 )
-from physicalai.runtime.execution.base import Execution, WorkerDiedError
+from physicalai.runtime.execution.base import Execution, WorkerDiedError, check_export_mode
 
 if TYPE_CHECKING:
     from physicalai.inference.callbacks.rtc_latency import RTCLatencyTracker
@@ -77,7 +77,6 @@ class RTCExecution(Execution):
       discontinuous.
 
     RTC-specific inputs injected before each inference call:
-    - ``noise``: random noise for denoising (shape: 1 x chunk x action_dim)
     - ``prev_chunk_left_over``: unconsumed tail (shape: 1 x chunk x action_dim)
     - ``inference_delay``: integer derived from measured latency
     - ``max_guidance_weight``: classifier-free guidance weight
@@ -233,9 +232,16 @@ class RTCExecution(Execution):
             RuntimeError: If the previous worker is still inside the model after
                 a short grace period. Running anyway would put two threads
                 through one ``InferenceModel``, which is not synchronised.
+            ExecutionModeError: If the model's manifest lists none or only some
+                of the RTC inputs, or its graph takes other RTC inputs than its
+                manifest lists. A refused start() raises before changing
+                anything, so the execution stays exactly as it was.
             ValueError: If the resolved chunk size does not admit the configured
                 execution horizon.
-        """  # noqa: DOC502 — raised by the delegated _await_previous_worker(), but callers see it here.
+        """  # noqa: DOC502 — raised by the delegated helpers, but callers see it here.
+        # An export without RTC inputs would drop them and run every chunk unguided.
+        check_export_mode(model, type(self).__name__, rtc=True)
+
         # Wake direct warmup callers before waiting on or refusing an active
         # worker. Otherwise they can remain blocked until the 120 s timeout.
         with self._obs_lock:
@@ -296,14 +302,19 @@ class RTCExecution(Execution):
         thread (or timeout).
 
         Raises:
-            RuntimeError: If start() not called or thread dies during warmup.
-            WorkerDiedError: If the RTC thread dies during warmup.
+            RuntimeError: If start() was not called, another warmup is in
+                progress, the warmup times out, or it is cancelled by reset(),
+                stop(), a restart or a failed inference.
+            WorkerDiedError: If the RTC thread died before or during warmup.
         """
         if self._model is None or self._rtc_queue is None:
             raise RuntimeError(_NOT_STARTED)
 
         signal = _WarmupSignal()
         with self._obs_lock:
+            if self._death_cause is not None:
+                msg = f"RTC thread died before warmup: {self._death_cause}"
+                raise WorkerDiedError(msg) from self._death_cause
             if self._warmup_signal is not None:
                 msg = "RTCExecution warmup is already in progress"
                 raise RuntimeError(msg)
@@ -362,6 +373,8 @@ class RTCExecution(Execution):
             return
 
         with self._obs_lock:
+            if not self._rtc_queue.below_threshold(self.queue_threshold):
+                return
             snapshot = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in observation.items()}
             self._obs_slot = (snapshot, self._incarnation, None)
 
@@ -438,7 +451,35 @@ class RTCExecution(Execution):
             raise RuntimeError(msg)
 
     def _rtc_loop(self, stop_event: threading.Event) -> None:
-        """Background loop for one run: infer chunks and merge into queue.
+        """Run the worker loop for one run and record why it stopped early.
+
+        Nothing propagates out of this thread. An error anywhere in the loop,
+        not only inside the model, is kept in ``_death_cause`` so the control
+        thread sees it as ``WorkerDiedError`` on the next ``maybe_request()``.
+        A warmup that is waiting fails with it at once instead of waiting for
+        the warmup timeout.
+        """
+        try:
+            self._infer_until_stopped(stop_event)
+        except Exception as e:
+            if stop_event.is_set():
+                # This run has already ended, so its error must not fail a later one.
+                logger.exception("RTC worker failed after its run ended")
+                return
+            logger.exception("RTC inference thread died")
+            with self._obs_lock:
+                # Set under the lock so warmup() either sees the death or has
+                # already registered the signal woken below.
+                self._death_cause = e
+                signal = self._warmup_signal
+                if signal is not None and not signal.event.is_set():
+                    error = WorkerDiedError(f"RTC thread died during warmup: {e}")
+                    error.__cause__ = e
+                    signal.error = error
+                    signal.event.set()
+
+    def _infer_until_stopped(self, stop_event: threading.Event) -> None:
+        """Infer chunks and merge them into the queue until *stop_event* is set.
 
         Takes its own events rather than reading ``self``, so a worker that
         outlives ``stop()`` keeps observing its own set stop event even after a
@@ -552,15 +593,17 @@ class RTCExecution(Execution):
             Processed actions, or ``None`` when the incarnation has changed.
         """
         assert self._rtc_queue is not None  # noqa: S101
-        raw_actions = outputs[ACTION]
-        if raw_actions.ndim == 3:  # noqa: PLR2004
-            raw_actions = raw_actions[0]
-        processed_actions = raw_actions
-
         with self._obs_lock:
+            # Check before reading the outputs, so a malformed chunk from an
+            # episode that was reset mid-inference is discarded, not raised.
             if incarnation != self._incarnation:
                 self._cancel_signal_locked(signal, "RTCExecution warmup cancelled by reset")
                 return None
+
+            raw_actions = outputs[ACTION]
+            if raw_actions.ndim == 3:  # noqa: PLR2004
+                raw_actions = raw_actions[0]
+            processed_actions = raw_actions
 
             self._inference_count += 1
             self._lifetime_inferences += 1
@@ -578,6 +621,12 @@ class RTCExecution(Execution):
                 processed_actions,
                 action_index_before_inference=action_index_before,
             )
+            # maybe_request() kept publishing while this chunk was in flight.
+            # Those samples predate the merge and are stale by the time the
+            # queue drains again; keeping one would make the next chunk plan
+            # from a past state and replay part of the old trajectory.
+            if self._obs_slot is not None and self._obs_slot[2] is None:
+                self._obs_slot = None
             if signal is not None:
                 signal.event.set()
             return processed_actions
