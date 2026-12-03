@@ -28,6 +28,7 @@ from physicalai.inference.constants import (
     RTC_MAX_GUIDANCE_WEIGHT,
     STATE,
 )
+from physicalai.inference.preprocessors.relative_rtc_prefix import RelativeRTCPrefixPreprocessor
 from physicalai.runtime.execution.base import Execution, WorkerDiedError, check_export_mode
 
 if TYPE_CHECKING:
@@ -129,6 +130,7 @@ class RTCExecution(Execution):
 
         self._rtc_queue: RTCActionQueue | None = None
         self._model: InferenceModel | None = None
+        self._relative_rtc = False
 
         # Discovered/inferred state
         self._chunk_size: int = 50
@@ -255,6 +257,9 @@ class RTCExecution(Execution):
 
         self._model = model
         self._rtc_queue = action_queue
+        self._relative_rtc = any(
+            isinstance(processor, RelativeRTCPrefixPreprocessor) for processor in getattr(model, "preprocessors", ())
+        )
 
         # Infer chunk_size
         if self._chunk_size_param is not None:
@@ -661,7 +666,7 @@ class RTCExecution(Execution):
                 dtype=np.float32,
             )
             # Suppress correction on the first step since there's no real previous trajectory
-            max_guidance_weight = 1e-8
+            max_guidance_weight = 0.0 if self._relative_rtc else 1e-8
             execution_horizon = 1
             delay = 0
         else:
@@ -675,6 +680,9 @@ class RTCExecution(Execution):
 
             max_guidance_weight = self._max_guidance_weight
             execution_horizon = self._execution_horizon
+            # A padded row would turn into a fictitious offset after re-anchoring.
+            if self._relative_rtc:
+                execution_horizon = min(execution_horizon, remaining)
             delay = self._clamped_delay(execution_horizon)
 
         updated_inputs: dict[str, np.ndarray | np.int64 | np.float32] = dict(inputs)
