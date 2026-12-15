@@ -4,19 +4,25 @@ For the full proposal, including equivalent Python/YAML wiring, Studio ownership
 
 Use a graph for **work that repeats on a schedule**. A VLA graph reads observations, calls a policy when it needs another chunk, and sends the next action. A teleop graph can pair the human's target with the observations for that tick. Adding a camera to an environment, showing its preview, choosing a dataset, and saving an episode can all be ordinary application code.
 
-## 1. Run a preset (proposed API)
+## 1. Choose a runtime implementation
+
+[`BaseRuntime`](base-runtime.md) owns blocking and nonblocking run lifetime, cooperative stop, readiness and cleanup completion. Users can implement their own control loop by subclassing it. `GraphRuntime` implements that loop with a graph executor; both `RobotRuntime` and `S1S2Runtime` are intended to inherit `GraphRuntime`. The `RobotRuntime` backend changes, while its action-source API, connection context and integer tick count remain compatible. For an explicitly wired VLA:
 
 ```python
-runtime = Runtime.vla(
+from vla import vla_graph
+
+graph = vla_graph(
     robot=follower,
     cameras={"wrist": wrist_camera, "front": front_camera},
     model=InferenceModel("./exports/pick-cup"),
     fps=30,  # Optional: target control ticks per second.
+    task="Pick up the cup",
 )
-runtime.run(task="Pick up the cup")  # Blocks until stopped, e.g. by Ctrl+C.
+runtime = GraphRuntime(graph=graph)
+runtime.run()  # Blocks until stopped, e.g. by Ctrl+C.
 ```
 
-A **preset is a graph shape with the nodes filled in**. `Runtime.vla(...)` returns a configured `Runtime`. Its `runtime.graph` is an ordinary `Graph` you can inspect before execution. Construction neither opens devices nor starts inference. Key the cameras by the policy's input names. The optional `task` supplies the instruction for this run. Presets default to `fps=30` and synchronous execution; both can be overridden. An RTC-only policy with sync execution raises, including when sync was the default.
+The [reference builder](vla.py) wires a synchronous execution node. Key the cameras by the policy's input names. The optional `task` configures that node. An RTC-only export requires a compatible execution node. Building the graph neither opens devices nor starts a control loop.
 
 `fps` sets the control group's `rate_hz`. At `fps=30`, the group aims to select and send an action every 33.3 ms. It can use a buffered action instead of calling the model. The camera's hardware frame rate is configured on the camera itself.
 
@@ -29,21 +35,19 @@ flowchart LR
     step -->|next action| send[Follower command]
 ```
 
-`Runtime.s1s2(robot=..., cameras=..., model=..., planner=...)` would build a different shape: provisionally S2 supplies text and S1 acts on it. Planner timing and task-change behavior are deferred. For a custom application, construct `Graph()` directly. For example, connect an RGB source to a depth model and feed its depth output to the policy. There is one flat graph and the same executor in all three cases.
+`S1S2Runtime(robot=..., cameras=..., model=..., planner=...)` builds a different shape on the same graph backend: provisionally S2 supplies text and S1 acts on it. Planner timing and task-change behavior are deferred.
 
-For new wiring, start a **fresh graph** from the documented preset example. The design calls for two equivalent references: the full YAML graph in the docs and the Python graph builder in Runtime source, linked from the docs. Copy the YAML, change the nodes, connections or groups, then run that file with the CLI (proposed: `physicalai run --config my-graph.yaml`). In Python, build the graph and call `Runtime(graph=graph).run()`. Neither path requires constructing `Runtime.vla(...)` first. Both use `GraphExecutor`, which compiles the graph before setup. Graph YAML support, the facade and the run handle below are proposals. [Working examples with today's API](#6-working-examples-today) are separate.
-
-The VLA preset takes a model, a robot, named camera plugins and settings such as `fps` and `execution`. It chooses and wires the nodes. `SharedCamera` fits because it implements the camera interface. If the application supplies its own graph nodes to read measured state, publish frames or dispatch targets, build a **custom graph** and pass it to `Runtime(graph=graph)`. The graph can reuse the preset's execution node type without reimplementing model inference or action buffering.
+For new wiring, start a **fresh graph** from the Python or YAML example. Connect an additional model or supply application-owned state and command nodes. In Python call `GraphRuntime(graph=graph).run()`; in the proposed CLI use `physicalai run --config my-graph.yaml`. Both paths compile the graph before device setup. [Working examples with today's executor](#6-working-examples-today) are separate.
 
 In graph YAML, use the existing `class_path` and `init_args` syntax for built-in or application-defined nodes. Refer to node instance and port names for edges. Use top-level `resources:` for shared objects: `resources.robot` is a `RobotResource` passed to both follower nodes as `{ref: robot}`. See the [complete CLI recipe](graph-cli.md#complete-two-camera-example).
 
 ## 2. Run and observe an application graph (proposed API)
 
-A script can block in `runtime.run(task="Pick up the cup")`. Studio can start the same run without blocking its request handler:
+A script can block in `runtime.run()`. Studio can start the same configured graph without blocking its request handler:
 
 ```python
 # On Start:
-handle = runtime.start(task="Pick up the cup", trace=True)  # Returns immediately.
+handle = runtime.start(trace=True)    # Returns immediately.
 await handle.ready()                 # Setup succeeded; not a promise of a first frame.
 
 # On Stop, including while another task is awaiting ready():
@@ -51,14 +55,14 @@ handle.stop()                        # Requests stop; safe to repeat.
 await handle.wait()                  # Cleanup finished, or the run's failure is raised.
 ```
 
-**Under the hood:** `Runtime` supplies the run's instruction to the policy node and delegates blocking execution to `executor.run()` or nonblocking execution to `executor.start()`. Both forms are also public on the executor. For an already configured graph, the direct nonblocking call is `GraphExecutor(graph).start(trace=True)`. It returns the same kind of handle.
+**Under the hood:** `BaseRuntime` admits one run and `GraphRuntime` asks the executor to drive that run's schedule. The direct convenience `GraphExecutor(graph).start(trace=True)` uses the same lifecycle and handle; there is no second run or cancellation state inside the graph backend.
 
 Studio keeps the handle and watches `wait()` even if nobody clicks Stop, so a failed run updates the UI. A delayed click for an old handle cannot stop its replacement. Start creates fresh node execution state for a policy run (history, queued actions, pending results). Setup, ticks and cleanup of a node stay on its assigned thread. With `start()`, the executor drives the default schedule on a run thread; the web request thread returns immediately. With `run()`, the caller drives it.
 
 There are two different things to observe:
 
 - **Timing:** after `wait()`, inspect `handle.stats["policy"].missed_periods` or call `handle.export_trace("control.json")` for a traced run. The handle describes that run even after another starts.
-- **Values:** presets give documented nodes and ports stable names. Inspect `runtime.graph.nodes` and each `node.ports` to find them. For example, given a VLA output named `policy.action` and a monitor already added to the graph, wire it **before starting**:
+- **Values:** reference graphs give documented nodes and ports stable names. Inspect `runtime.graph.nodes` and each `node.ports` to find them. For example, given a VLA output named `policy.action` and a monitor already added to the graph, wire it **before starting**:
 
 ```python
 graph = runtime.graph
@@ -194,7 +198,7 @@ Today `OnCaller` and `OnThread` place work in one process. Thread edges hand off
 
 ## 6. Working examples today
 
-The proposed preset API and nonblocking handle are not implemented. Today's entry point takes a compiled plan, sets up nodes in a context and runs for a bounded duration. These examples use disconnected device plugins and the current node hooks.
+The proposed runtime hierarchy and graph run handle are not implemented. Today's graph entry point takes a compiled plan, sets up nodes in a context and runs for a bounded duration. These examples use disconnected device plugins and the current node hooks.
 
 **Teleop:** [`teleop.py`](teleop.py) checks matching joints, exposes the mapped target and gives the follower time to approach the initial pose.
 

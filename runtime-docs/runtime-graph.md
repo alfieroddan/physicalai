@@ -4,11 +4,13 @@
 
 | In this checkout                                                                                                      | Proposed here                                                                                          | Deferred                                                                         |
 | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| `Graph`, typed nodes, compiler, bounded `GraphExecutor.run`, `OnCaller`, `OnThread`, `InferenceModel`, device plugins | `Runtime` presets and constructor, blocking/nonblocking run lifecycle, graph YAML with named resources | Detailed S1/S2 behavior and production support for cross-process group placement |
+| `RobotRuntime`, `Graph`, typed nodes, compiler, bounded `GraphExecutor.run`, `OnCaller`, `OnThread`, `InferenceModel`, device plugins | `BaseRuntime` contract, `GraphRuntime`, `S1S2Runtime`, graph run handles and CLI graph recipes | Detailed S1/S2 behavior and production support for cross-process group placement |
 
 ### Implementation designs
 
-1. [Runtime and presets: VLA and S1/S2](runtime-presets.md)
+Shared by all implementations: [BaseRuntime lifecycle and subclass boundary](base-runtime.md).
+
+1. [BaseRuntime and its robot and graph-backed implementations](runtime-presets.md)
 2. [CLI and graph YAML: named resources and node wiring](graph-cli.md)
 3. [Studio: recording and teleop](studio-recording-teleop.md)
 4. [OnProcess: group placement and cross-process data transfer](graph-on-process.md)
@@ -16,12 +18,16 @@
 
 **Why another interface?** Today [`RobotRuntime`](../src/physicalai/runtime/core.py) owns the control loop and [`PolicySource`](../src/physicalai/runtime/action_sources/policy.py) assembles observations and coordinates inference and queued actions. For one robot and one model that is convenient. To change only the capture schedule or insert a second model, the structure of the work should be expressible without writing a different control loop. The new interface uses the same device and inference building blocks; it does not require migrating existing `RobotRuntime` deployments. Globally discoverable topics, nested executors and rewiring a live graph are outside this design.
 
-## The five classes
+## Class boundaries
 
 ```mermaid
 classDiagram
-    Runtime --> Graph : configures a default graph
-    Runtime --> GraphExecutor : delegates run and start
+    BaseRuntime <|-- CustomLoopRuntime
+    BaseRuntime <|-- GraphRuntime
+    GraphRuntime <|-- RobotRuntime
+    GraphRuntime <|-- S1S2Runtime
+    GraphRuntime --> Graph : holds definition
+    GraphRuntime --> GraphExecutor : schedules an admitted run
     Graph --> Node : connects ports and groups ticks
     Graph --> ExecutionPlan : compiles
     GraphExecutor --> ExecutionPlan : executes
@@ -31,25 +37,26 @@ classDiagram
 
 | Class            | Responsibility                                                                                                      | Example                                                                                                  |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `Runtime`        | Runs the supplied graph. Construct it with `Runtime(graph=graph)` or let a preset fill in a particular graph shape. | A script calls `runtime.run()`; Studio calls `runtime.start()` and gets a handle.                        |
+| `BaseRuntime` | Owns run admission, blocking/nonblocking launch, readiness, cooperative stop and cleanup completion. | A user implements a custom loop directly; `GraphRuntime` implements the backend hook with a graph executor. |
 | `Graph`          | Describe the nodes, connections, rates and ordering. Building it does not open devices.                             | Put state → policy → send in one 30 Hz group.                                                            |
 | `Node`           | Perform one scheduled operation with named inputs and outputs. Manage only resources this node acquires.            | Read a frame, estimate depth, or submit a follower target.                                               |
 | `GraphExecutor`  | Run the compiled schedule, manage node setup and cleanup, report failures and timing.                               | `run()` blocks; proposed `start()` returns a run handle.                                                 |
 | `InferenceModel` | Turn model inputs into predictions using the configured backend.                                                    | Predict an action chunk; the execution node chooses which tick requests it and when to emit each action. |
 
-**API decision:** presets return a configured `Runtime`. `Runtime.vla(...).run()` and `Runtime(graph=graph).run()` delegate to the same executor. Documented preset node and port names are stable and local to the graph; discover them through `runtime.graph.nodes` and `node.ports`. S1/S2 can fill a planner → policy shape; navigation is a candidate, not an additional execution mechanism.
+**API decision:** `GraphRuntime(graph=graph)` accepts custom wiring. `RobotRuntime` and `S1S2Runtime` inherit that backend: one builds the graph behind the existing robot API, the other builds a planner → policy graph. `RobotRuntime` callers need not supply a graph to get graph-backed execution. Applications with a handwritten loop inherit `BaseRuntime` directly and get the same run lifecycle. Documented graph ports remain inspectable through `runtime.graph.nodes` and `node.ports`.
 
 ## A VLA, from user code to one tick
 
 ```python
-# Proposed API
-runtime = Runtime.vla(robot=follower, cameras={"wrist": wrist, "front": front}, model=model, fps=30)
-runtime.run(task="Pick up the cup")
+from vla import vla_graph
+
+graph = vla_graph(follower, {"wrist": wrist, "front": front}, model, fps=30, task="Pick up the cup")
+GraphRuntime(graph=graph).run()  # Proposed backend API
 ```
 
-`model` is an `InferenceModel` instance; camera keys are policy input names. The optional `fps` sets the control group's `rate_hz` (default 30), independently of the camera hardware rate. Execution defaults to synchronous. Underneath, the preset wires the cameras and measured follower state to an execution node, then connects its next action to the follower sink. `run()` delegates to an executor and blocks through cleanup. A script can let the device nodes open and close its plugins.
+`model` is an `InferenceModel` instance; camera keys are policy input names. The optional `fps` sets the control group's `rate_hz` (default 30), independently of the camera hardware rate. The reference builder wires the cameras and measured follower state to a synchronous execution node, then connects its next action to the follower sink. `run()` delegates to an executor and blocks through cleanup. A script can let the device nodes open and close its plugins.
 
-`task` is optional and applies to this run. An execution setting incompatible with the model raises, including an RTC-only model with the default sync setting. One prediction can supply several control ticks. `fps=30` does not request 30 predictions per second.
+`task` is optional and configures the policy node. An execution setting incompatible with the model raises, including an RTC-only model with sync execution. One prediction can supply several control ticks. `fps=30` does not request 30 predictions per second.
 
 ```mermaid
 flowchart LR
@@ -63,7 +70,7 @@ flowchart LR
 
 The model call and return above happen _inside_ the execution node. They are not a cycle in the graph.
 
-The preset takes a model, a robot, named cameras and settings. If Studio, ROS or a simulator needs its own observation source or command sink nodes, that is a **custom graph**: connect those nodes to a Runtime policy execution node, then use `Runtime(graph=graph)`. The application owns the wiring while the execution node still handles prediction and buffering. A `SharedCamera` subscriber is a camera plugin, so it can also be used directly in the preset.
+If Studio, ROS or a simulator needs its own observation source or command sink nodes, wire them into a **custom graph** and use `GraphRuntime(graph=graph)`. The application owns the wiring while the execution node handles prediction and buffering. A `SharedCamera` subscriber implements the same camera interface as a direct plugin.
 
 ```text
 Tick start     Values available                  Execution node                    Follower sink
@@ -81,9 +88,9 @@ Tick start     Values available                  Execution node                 
 
 See the [two-camera timeline](api.md#5-scheduling-which-observation-did-this-action-use) for concrete capture, publication and send times.
 
-### From the preset to a custom graph
+### From the reference wiring to a custom graph
 
-If the user only wants 20 Hz instead of 30 Hz, pass `fps=20` to the preset. If they want a depth model between the front camera and the policy, start a fresh graph. The docs should show the preset's complete wiring as YAML alongside the equivalent Python builder from Runtime source. In the YAML copy, leave the wrist, state and follower paths alone; change `front → policy` to `front → depth → policy`. Run the resulting file through the CLI. A Python host can build the same flat graph and pass it to `Runtime(graph=graph)`. The CLI graph loader is proposed; it should use the same graph validation and scheduler as Python.
+For 20 Hz instead of 30 Hz, pass `fps=20` to the reference builder. For a depth model between the front camera and policy, start a fresh graph from the YAML or equivalent Python wiring. Leave wrist, state and follower paths alone; change `front → policy` to `front → depth → policy`. The proposed CLI loader compiles the same flat graph as `GraphRuntime(graph=graph)`.
 
 **Python today:** [`vla.py`](vla.py) is the complete reference builder for the synchronous shape. It allocates one `RobotResource` shared by the read and send nodes and creates a named input per camera. With configured devices and a compatible model, use today's bounded executor:
 
@@ -104,7 +111,7 @@ executor.export_trace("vla-trace.json")
 | Proposed call                                | Contract                                                                                                                                                |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `runtime.run(...)` / `executor.run(...)`     | Block until completion and cleanup. An optional duration bounds the run; failures reach the caller.                                                     |
-| `runtime.start(...)` / `executor.start(...)` | Immediately return a handle belonging to this run. On the facade, `task` supplies the VLA instruction; the executor schedules already-configured nodes. |
+| `runtime.start(...)` / `executor.start(...)` | On the graph backend, immediately return a handle belonging to this run. The executor schedules already-configured nodes. |
 | `await handle.ready()`                       | Setup succeeded or raises a startup error. Does not promise a frame, a prediction or motion.                                                            |
 | `handle.stop()`                              | Idempotent cooperative request, valid during setup. Does not wait, kill native inference or retract a driver command.                                   |
 | `await handle.wait()`                        | Wait through node and worker cleanup; surface startup, execution or cleanup failures. A stale handle cannot stop a later run.                           |
@@ -164,7 +171,7 @@ Keep camera availability a prerequisite of the recorder, not of leader control. 
 
 ```python
 # Proposed Runtime API; follower_owner is an application adapter.
-policy = policy_runtime.start(task="Pick up the cup")
+policy = policy_runtime.start()  # Policy node already has its task.
 await policy.ready()
 # Later, in the Take Over handler:
 policy.stop()
@@ -186,15 +193,15 @@ Studio serializes transitions for each follower and retires the old command auth
 - **Make device ownership the first integration test.** Preview → policy → hold → teleop should open the physical camera once. The existing camera subscriber supports this pattern. Today's `RobotResource` expects a disconnected driver; the follower integration needs an owner that outlives both runs and enforces exclusive commands.
 - **Test the handoff promise.** Stall inference with a target already queued for interpolation, then request takeover. Verify that no policy target is dispatched after hold and that teleop is never reported ready before setup succeeds. `stop()` returning is evidence of neither.
 - **Test the data boundary separately.** Use distinct leader and measured follower positions, two named cameras and a slow writer. Verify saved actions match the selected human targets and slow persistence cannot silently lose rows. Do not infer this from preview looking smooth.
-- **Keep the status of the API visible.** Today's `GraphExecutor(graph.compile())` runs for a bounded duration inside a context. The `Runtime` facade, nonblocking handles and process placement described above are design work, not existing methods. See [the API sketch](api.md) for the current runnable entry points.
+- **Keep the status of the API visible.** Today's `GraphExecutor(graph.compile())` runs for a bounded duration inside a context. The runtime hierarchy, graph run handles and process placement described above are design work. See [the API sketch](api.md) for the current runnable entry points.
 
 ### Implementation order and acceptance criteria
 
 | Deliverable                          | Accept when                                                                                                                                                                                                                                                                                     |
 | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Python preset and custom constructor | A one- and two-camera preset compile to the documented ports and one control group. A custom graph containing an extra transform uses the same executor. Incompatible sync/RTC fails before motion.                                                                                             |
+| Runtime hierarchy and graph backend | Custom loops and graph runs share the base lifecycle. Graph-backed `RobotRuntime` matches today's command, interpolation, callback, cleanup and tick-count behavior. One- and two-camera VLA graphs and S1/S2 use the same executor. Incompatible sync/RTC fails before motion. |
 | Executor lifecycle                   | Partial setup, Stop during startup, repeated Stop, tick failure and cleanup failure are observable without leaking workers. `run()` and `start()` give equivalent outputs with deterministic fake inputs. A second policy run sees no buffered actions or history from the first.               |
 | Studio integration                   | Preview survives a stopped run; record/save/discard do not change the command source. Under delayed inference, command logs show one owner and a confirmed hold before teleop. Test missing camera input and a full writer queue independently of motion.                                       |
 | Graph YAML and CLI                   | Compile the documented YAML and Python example with fake resources. Compare nodes, typed edges, group membership and rates; verify `resources.robot` binds one follower connection. Invalid topology fails without opening hardware. Existing `physicalai run` configurations remain supported. |
 
-The remaining design questions include the S1/S2 planner contract, what the VLA preset does with over-age observations, and which workloads justify group-level IPC. None is required to exercise the flat Python graph and its sampling semantics today.
+The remaining design questions include the S1/S2 planner contract, what the VLA graph does with over-age observations, and which workloads justify group-level IPC. None is required to exercise the flat Python graph and its sampling semantics today.

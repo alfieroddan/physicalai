@@ -1,68 +1,111 @@
-# Runtime: VLA and S1/S2 presets
+# BaseRuntime: robot and graph-backed implementations
 
-**Proposed interface, one process.** A user supplies devices, models and settings. A preset fills a particular flat graph; a `Runtime` runs it. An application with different wiring supplies `Runtime(graph=graph)`. The executor and the nodes are the same in both cases. Today's working baseline is the [synchronous graph builder](vla.py) and the [bounded executor](../src/physicalai/graph/executor.py).
+For the shared class's purpose, API and cancellation contract, see [BaseRuntime: the lifetime of one run](base-runtime.md). This document covers how the graph and robot runtimes implement it.
 
-## Components (C4)
+**Design proposal.** `BaseRuntime` implements the lifetime of one run, independently of what the loop does. An application can inherit it directly and write its own control loop. `GraphRuntime` inherits that lifetime and uses a `GraphExecutor` to do the work. The proposed `RobotRuntime` replaces its internal loop with this graph backend; `S1S2Runtime` is another graph-backed specialization. Both inherit **`GraphRuntime`**, not `Graph`: a graph describes work, a runtime runs it.
+
+```mermaid
+classDiagram
+    BaseRuntime <|-- CustomLoopRuntime
+    BaseRuntime <|-- GraphRuntime
+    GraphRuntime <|-- RobotRuntime
+    GraphRuntime <|-- S1S2Runtime
+    RobotRuntime --> ActionSource : gets targets
+    GraphRuntime --> Graph : holds definition
+    GraphRuntime --> GraphExecutor : schedules nodes
+```
+
+## Python class skeleton (proposed)
+
+**One lifecycle, one backend hook.** `run()` drives the hook on the caller; `start()` admits the same work and returns its handle immediately, driving the hook on a run thread. `BaseRuntime` owns admission, run identity, cancellation, readiness and completion. It does not prescribe a tick rate, model, graph, device connection or return value. The following is an interface skeleton; the concrete lifecycle method bodies and proposed executor hook are omitted.
+
+```python
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+
+class GraphRuntime(BaseRuntime):
+    def __init__(self, *, graph: Graph) -> None:
+        super().__init__()
+        self.graph = graph
+        self._executor = GraphExecutor(graph)  # Proposed API; inert at construction.
+
+    def _execute(self, run: RunContext) -> object:
+        return self._executor.drive(run)  # Use this run's stop signal and ready barrier.
+
+
+class RobotRuntime(GraphRuntime):
+    # Keep today's public constructor, run options and connection context.
+    # Internally build robot observation → action source → interpolation → send.
+    # Translate graph completion to today's integer count of completed control ticks.
+    ...
+
+
+class S1S2Runtime(GraphRuntime):
+    def __init__(self, *, model: InferenceModel, planner: Planner, robot: Robot,
+                 cameras: Mapping[str, Camera], fps: float = 30) -> None:
+        graph = build_s1s2_graph(model=model, planner=planner, robot=robot, cameras=cameras, fps=fps)
+        super().__init__(graph=graph)
+```
+
+`RunContext` is the backend's view of **the same run** the host sees through `RunHandle`. It exposes the stop signal, duration/deadline and a way to mark setup ready. `ready()` on the handle confirms setup; `handle.stop()` only affects that run; `wait()` resolves after backend cleanup and surfaces startup, execution or cleanup failures. If stopped before readiness, resolve the readiness waiter with cancellation rather than leaving it waiting. Reject a concurrent start before it can touch nodes or devices. Release admission after cleanup, including on failure. The base manages run lifetime; each backend releases what it acquired, including on partial setup. A cooperative stop cannot interrupt a native call already in progress.
+
+For direct executor callers, `executor.start()` and `executor.run()` can be conveniences over the same graph-runtime lifecycle. The internal `drive(run)` hook schedules a graph **inside an already admitted run**; it must not start another runtime or create another handle. Graph-specific public options such as `trace=True` configure that invocation before driving it; they are not required of a custom loop. `Planner` and `build_s1s2_graph` stand for the provisional planner contract and wiring.
+
+For a handwritten backend, see the [sample-reading loop](base-runtime.md#python-skeleton-implement-one-hook); it inherits the same lifecycle without constructing a graph.
+
+## Components (C4): who executes the work?
 
 ```mermaid
 C4Component
-    Container_Boundary(app, "Python application process") {
-        Component(facade, "Runtime", "Python API", "Builds a preset or accepts a graph")
-        Component(graph, "Graph", "Python", "Named nodes, ports, groups and rates")
-        Component(exec, "GraphExecutor", "Python", "Compiles for execution and drives node lifetimes")
-        Component(step, "Execution node", "Node", "Maintains history and emits one target per tick")
-        Component(model, "InferenceModel", "Python", "Runs an exported policy")
+    Container_Boundary(app, "Application process") {
+        Component(base, "BaseRuntime", "Lifecycle", "Admits and stops runs; reports readiness and completion")
+        Component(robot, "RobotRuntime", "GraphRuntime subclass", "Builds the robot compatibility graph")
+        Component(s1s2, "S1S2Runtime", "GraphRuntime subclass", "Builds the planner and action graph")
+        Component(gr, "GraphRuntime", "BaseRuntime implementation", "Runs a configured graph")
+        Component(exec, "GraphExecutor", "Python", "Sets up, schedules and cleans up nodes")
     }
-    Rel(facade, graph, "Configures")
-    Rel(facade, exec, "Delegates run and start")
-    Rel(exec, graph, "Uses compiled plan")
-    Rel(exec, step, "Schedules")
-    Rel(step, model, "Requests action chunks")
+    Rel(base, gr, "Drives the graph backend hook")
+    Rel(robot, gr, "Uses inherited graph backend")
+    Rel(s1s2, gr, "Uses inherited graph lifecycle")
+    Rel(gr, exec, "Schedules the admitted run")
 ```
 
-## VLA: one policy, two views
+## Running a VLA: two concrete paths
+
+**Existing robot application.** Supply the application's configured `PolicySource` (including its model and instruction). `RobotRuntime` keeps its required `fps`, named cameras, connection precondition, callbacks and shutdown options:
 
 ```python
-model = InferenceModel("./exports/pick-cup")
-runtime = Runtime.vla(model=model, robot=follower, cameras={"wrist": wrist, "front": front}, fps=30)
-runtime.run(task="Pick up the cup")
+with RobotRuntime(robot=follower, action_source=policy_source, cameras={"wrist": wrist}, fps=30) as runtime:
+    ticks = runtime.run(duration_s=10)
 ```
 
-`model` is an instance. Camera keys match policy input names. The preset accepts camera plugins, including `SharedCamera`; it does not accept replacement state-source or command-sink nodes. `fps` is the control rate (default 30), not a camera setting or a prediction rate. Execution defaults to sync. Reject incompatible execution settings, including an RTC-only export with implicit sync, before commanding the robot. Omit `task` for a policy that does not need instructions.
-
-```text
-camera_wrist.frame ───► policy.wrist       policy.action ───► send.action
-camera_front.frame ───► policy.front           ▲
-state.observation ────► policy.observation ────┘
-```
-
-Use one control group by default. Reads precede policy; send requires an action published on this tick. For example, at 0 ms the model sees the two sampled frames and measured state and returns `[a0, a1]`; send gets `a0`. At 33 ms the group reads again, but send gets buffered `a1` from the first prediction. Exposure times can differ even within one group. If capture needs a separate rate, start a fresh graph from the [Python](vla.py) or [YAML](graph-cli.md) wiring. Independent schedules sample the latest published value at group entry; that value has no automatic expiry.
-
-## S1/S2: a planner supplies text to the action policy
+**Graph application.** Use the [working synchronous VLA builder](vla.py) or a [CLI graph recipe](graph-cli.md). The robot observation node, named cameras, policy execution node and command sink form one 30 Hz group by default. `task` belongs to the policy configuration, not to the base class.
 
 ```python
-runtime = Runtime.s1s2(model=action_model, planner=planner, robot=follower, cameras={"front": front})
+graph = vla_graph(follower, {"wrist": wrist, "front": front}, model, task="Pick up the cup")
+runtime = GraphRuntime(graph=graph)
+runtime.run(duration_s=10)
+```
+
+If the model returns `[a0, a1]`, send gets `a0` on the prediction tick and `a1` on the next tick despite newer observations. `fps` is a control rate, not a hardware or prediction rate. The reference builder is synchronous: do not use it with an RTC-only export. To change the topology, construct a fresh graph. Today it can run with `with GraphExecutor(graph.compile()) as executor: executor.run(duration_s=10)`; the graph runtime and executor handle in the skeleton are proposed.
+
+## S1/S2: specialize the wiring, reuse the graph backend
+
+```python
+runtime = S1S2Runtime(model=action_model, planner=planner, robot=follower, cameras={"front": front})
 handle = runtime.start()
 await handle.ready()
-# Later, from the operator's Stop handler:
+# Later, on Stop:
 handle.stop()
 await handle.wait()
 ```
 
-```text
-observation ───► S2 planner ── text instruction ──► S1 execution ── next target ──► follower
-observation ──────────────────────────────────────► S1 execution
-```
+S2 provisionally publishes text for S1; only S1 emits follower targets. A slower planner can publish independently of control. Today's execution node has `set_task()` but no wired task input, and changing a task affects the next prediction, not already queued actions. Specify first-instruction readiness, planner cadence/failure, and chunk invalidation before shipping the subclass. None of those decisions belongs in `BaseRuntime`.
 
-The provisional contract is text, not a second source of robot commands. Only S1 drives the follower. A separate planner schedule could publish less often than control; S1 would then use the current text rather than calling S2 on every tick. Today's execution node has `set_task()` but no wired task input; the preset would need a node accepting text. A task change today affects the _next prediction_, not actions already buffered. Before shipping S1/S2, decide when the first instruction is required, planner cadence, behavior on failure or stale text, and whether a changed instruction invalidates a chunk. The example does not promise immediate replanning.
+## Compatibility and acceptance
 
-## Construction, execution and ownership
-
-1. Construct the graph without connecting devices. Stable preset names such as `policy.action` are discoverable through `runtime.graph.nodes` and `node.ports`. Compile checks the typed edges, required inputs, rates and cycles. Add taps before compiling; use a fresh custom graph for a different topology.
-2. `runtime.run(...)` blocks through cleanup; `runtime.start(...)` returns immediately with a run-specific handle. Both delegate to the corresponding public executor operation. With `start`, the run thread drives the default schedule; a UI event loop must remain available during startup and inference.
-3. `ready()` confirms setup or raises. `stop()` requests cooperative cancellation even during setup; `wait()` joins workers, confirms cleanup and surfaces failures. Unwind partially initialized nodes on their owner threads. A stop request cannot cancel an in-flight native call. A completed handle cannot affect a new run.
-4. Standalone nodes acquire and release their devices; observation and send share one follower resource. Give the run exclusive use of the supplied model until cleanup; its caller owns the model lifetime. A new run starts with fresh policy history, queues and pending-result state. An embedding with already-open drivers builds a custom graph using host-owned adapters instead.
-
-## Implementation and evidence for release
-
-Start with the existing [execution nodes](../src/physicalai/graph/nodes/execution.py) and `Graph.compile()`. Add a facade and one executor run lifecycle, leaving `RobotRuntime` callers intact. Ship the synchronous VLA path before making planner semantics public. Test a one-camera and two-camera preset against the reference builder; use distinct frame values and multi-action chunks to distinguish sensor reads from predictions. Exercise stop during setup, tick failure, cleanup failure and two successive tasks on the same loaded model. A failed second start must not open another driver or disturb the active run. Test S1/S2 with a slow fake planner and an instruction change while a chunk is queued once its contract is chosen.
+- **Migrate the backend, preserve the robot API.** Today's [`RobotRuntime`](../src/physicalai/runtime/core.py) reads cameras and calls `ActionSource.update()` on a new action cycle, but sends interpolated commands on faster control ticks. Its compatibility graph must preserve that distinction, including callback order around the driver send, transient-read retries, source lifecycle and shutdown/hold. A latest-value edge that repeatedly sends an old action is not equivalent to interpolation. Count completed robot ticks, not predictions or arbitrary node calls.
+- Keep the constructor, `from_config`, exported class path, `with`/connect/disconnect, `stop_event`, `last_run_reason`, pre-run stop and `return_to_initial_state`. The base's active-run stop need not latch when idle; `RobotRuntime` must retain its documented zero-step next run on a pre-run stop. Its existing context owns device connections across runs: graph nodes borrow those devices on the owning thread instead of opening them again. Thread-affine drivers need owner-thread dispatch or compatible placement before enabling nonblocking robot runs.
+- Characterize the old loop on fake devices, then compare graph command and callback traces, interpolation substeps, error reasons, connection counts and return values before switching the backend. Run the same start/stop/ready/failure/restart suite against a direct custom loop and a graph runtime. Retain the Python/YAML graph parity and S1/S2 planner tests. This is a migration design, not a change to the running implementation.

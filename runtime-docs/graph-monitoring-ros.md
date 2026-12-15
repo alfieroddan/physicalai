@@ -56,8 +56,8 @@ Keep the existing `policy.action → send.action` edge. The tap runs in-group, s
 Bind each host goal or UI session to a **specific run handle**. A ROS action server can use its goal ID; Studio can use its run ID. Start and cancel callbacks must return promptly so sensor delivery and status keep working. If the ROS executor does not run asyncio, bridge the awaitable operations to a host-managed event loop; do not block the ROS spin thread waiting for `ready()` or `wait()`.
 
 ```python
-# Proposed facade inside the host; graph contains host-owned I/O adapters.
-handle = Runtime(graph=graph).start(trace=True)
+# Proposed graph backend inside the host; graph contains host-owned I/O adapters.
+handle = GraphRuntime(graph=graph).start(trace=True)
 await handle.ready()     # Report ready to the host; no first-command guarantee.
 # In the cancel callback for this particular goal:
 handle.stop()            # Acknowledge the request, not completion.
