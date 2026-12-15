@@ -2,8 +2,8 @@
 
 **Design draft.** Runtime runs a locally configured control loop. The host application decides when to run it and what to do with its outputs. The same loop should work in a Python script, behind a Studio button, or inside a ROS node. None of those hosts should need to discover every port in the system or subscribe to a global action topic.
 
-| In this checkout                                                                                                      | Proposed here                                                                                          | Deferred                                                                         |
-| --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| In this checkout                                                                                                                      | Proposed here                                                                                  | Deferred                                                                         |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | `RobotRuntime`, `Graph`, typed nodes, compiler, bounded `GraphExecutor.run`, `OnCaller`, `OnThread`, `InferenceModel`, device plugins | `BaseRuntime` contract, `GraphRuntime`, `S1S2Runtime`, graph run handles and CLI graph recipes | Detailed S1/S2 behavior and production support for cross-process group placement |
 
 ### Implementation designs
@@ -35,13 +35,13 @@ classDiagram
     SyncExecutionNode --> InferenceModel : requests a prediction
 ```
 
-| Class            | Responsibility                                                                                                      | Example                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `BaseRuntime` | Owns run admission, blocking/nonblocking launch, readiness, cooperative stop and cleanup completion. | A user implements a custom loop directly; `GraphRuntime` implements the backend hook with a graph executor. |
-| `Graph`          | Describe the nodes, connections, rates and ordering. Building it does not open devices.                             | Put state → policy → send in one 30 Hz group.                                                            |
-| `Node`           | Perform one scheduled operation with named inputs and outputs. Manage only resources this node acquires.            | Read a frame, estimate depth, or submit a follower target.                                               |
-| `GraphExecutor`  | Run the compiled schedule, manage node setup and cleanup, report failures and timing.                               | `run()` blocks; proposed `start()` returns a run handle.                                                 |
-| `InferenceModel` | Turn model inputs into predictions using the configured backend.                                                    | Predict an action chunk; the execution node chooses which tick requests it and when to emit each action. |
+| Class            | Responsibility                                                                                           | Example                                                                                                     |
+| ---------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `BaseRuntime`    | Owns run admission, blocking/nonblocking launch, readiness, cooperative stop and cleanup completion.     | A user implements a custom loop directly; `GraphRuntime` implements the backend hook with a graph executor. |
+| `Graph`          | Describe the nodes, connections, rates and ordering. Building it does not open devices.                  | Put state → policy → send in one 30 Hz group.                                                               |
+| `Node`           | Perform one scheduled operation with named inputs and outputs. Manage only resources this node acquires. | Read a frame, estimate depth, or submit a follower target.                                                  |
+| `GraphExecutor`  | Run the compiled schedule, manage node setup and cleanup, report failures and timing.                    | `run()` blocks; proposed `start()` returns a run handle.                                                    |
+| `InferenceModel` | Turn model inputs into predictions using the configured backend.                                         | Predict an action chunk; the execution node chooses which tick requests it and when to emit each action.    |
 
 **API decision:** `GraphRuntime(graph=graph)` accepts custom wiring. `RobotRuntime` and `S1S2Runtime` inherit that backend: one builds the graph behind the existing robot API, the other builds a planner → policy graph. `RobotRuntime` callers need not supply a graph to get graph-backed execution. Applications with a handwritten loop inherit `BaseRuntime` directly and get the same run lifecycle. Documented graph ports remain inspectable through `runtime.graph.nodes` and `node.ports`.
 
@@ -108,13 +108,13 @@ executor.export_trace("vla-trace.json")
 
 ## Running and observing an application graph
 
-| Proposed call                                | Contract                                                                                                                                                |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runtime.run(...)` / `executor.run(...)`     | Block until completion and cleanup. An optional duration bounds the run; failures reach the caller.                                                     |
-| `runtime.start(...)` / `executor.start(...)` | On the graph backend, immediately return a handle belonging to this run. The executor schedules already-configured nodes. |
-| `await handle.ready()`                       | Setup succeeded or raises a startup error. Does not promise a frame, a prediction or motion.                                                            |
-| `handle.stop()`                              | Idempotent cooperative request, valid during setup. Does not wait, kill native inference or retract a driver command.                                   |
-| `await handle.wait()`                        | Wait through node and worker cleanup; surface startup, execution or cleanup failures. A stale handle cannot stop a later run.                           |
+| Proposed call                                | Contract                                                                                                                      |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `runtime.run(...)` / `executor.run(...)`     | Block until completion and cleanup. An optional duration bounds the run; failures reach the caller.                           |
+| `runtime.start(...)` / `executor.start(...)` | On the graph backend, immediately return a handle belonging to this run. The executor schedules already-configured nodes.     |
+| `await handle.ready()`                       | Setup succeeded or raises a startup error. Does not promise a frame, a prediction or motion.                                  |
+| `handle.stop()`                              | Idempotent cooperative request, valid during setup. Does not wait, kill native inference or retract a driver command.         |
+| `await handle.wait()`                        | Wait through node and worker cleanup; surface startup, execution or cleanup failures. A stale handle cannot stop a later run. |
 
 ```python
 # Proposed direct executor API for a host that already built its graph.
@@ -197,11 +197,11 @@ Studio serializes transitions for each follower and retires the old command auth
 
 ### Implementation order and acceptance criteria
 
-| Deliverable                          | Accept when                                                                                                                                                                                                                                                                                     |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime hierarchy and graph backend | Custom loops and graph runs share the base lifecycle. Graph-backed `RobotRuntime` matches today's command, interpolation, callback, cleanup and tick-count behavior. One- and two-camera VLA graphs and S1/S2 use the same executor. Incompatible sync/RTC fails before motion. |
-| Executor lifecycle                   | Partial setup, Stop during startup, repeated Stop, tick failure and cleanup failure are observable without leaking workers. `run()` and `start()` give equivalent outputs with deterministic fake inputs. A second policy run sees no buffered actions or history from the first.               |
-| Studio integration                   | Preview survives a stopped run; record/save/discard do not change the command source. Under delayed inference, command logs show one owner and a confirmed hold before teleop. Test missing camera input and a full writer queue independently of motion.                                       |
-| Graph YAML and CLI                   | Compile the documented YAML and Python example with fake resources. Compare nodes, typed edges, group membership and rates; verify `resources.robot` binds one follower connection. Invalid topology fails without opening hardware. Existing `physicalai run` configurations remain supported. |
+| Deliverable                         | Accept when                                                                                                                                                                                                                                                                                     |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Runtime hierarchy and graph backend | Custom loops and graph runs share the base lifecycle. Graph-backed `RobotRuntime` matches today's command, interpolation, callback, cleanup and tick-count behavior. One- and two-camera VLA graphs and S1/S2 use the same executor. Incompatible sync/RTC fails before motion.                 |
+| Executor lifecycle                  | Partial setup, Stop during startup, repeated Stop, tick failure and cleanup failure are observable without leaking workers. `run()` and `start()` give equivalent outputs with deterministic fake inputs. A second policy run sees no buffered actions or history from the first.               |
+| Studio integration                  | Preview survives a stopped run; record/save/discard do not change the command source. Under delayed inference, command logs show one owner and a confirmed hold before teleop. Test missing camera input and a full writer queue independently of motion.                                       |
+| Graph YAML and CLI                  | Compile the documented YAML and Python example with fake resources. Compare nodes, typed edges, group membership and rates; verify `resources.robot` binds one follower connection. Invalid topology fails without opening hardware. Existing `physicalai run` configurations remain supported. |
 
 The remaining design questions include the S1/S2 planner contract, what the VLA graph does with over-age observations, and which workloads justify group-level IPC. None is required to exercise the flat Python graph and its sampling semantics today.

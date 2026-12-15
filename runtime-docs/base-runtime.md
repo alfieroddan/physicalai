@@ -6,16 +6,16 @@ The unit of ownership is **one invocation on one runtime instance**. Constructin
 
 ## The boundary
 
-| Decision | Owner |
-| --- | --- |
-| Admit at most one run on this instance; assign its handle; reject a competing start before it can modify active state | `BaseRuntime` |
-| Drive the run on the caller for `run()`, or launch it and return immediately for `start()` | `BaseRuntime` |
-| Deliver a stop request, expose readiness, and publish the result or failure after cleanup | `BaseRuntime` |
-| Decide what setup makes this backend ready, perform the work, observe cancellation, and unwind resources it acquired | Subclass implementing `_execute(run)` |
-| Choose tick rates, group ordering, threads/processes, input freshness, and trace data | `GraphExecutor` for a graph; the loop author for a handwritten loop |
-| Choose devices and models, hold the follower, authorize a handoff, or decide whether to save an episode | Device owner, specialized runtime, or host application |
+| Decision                                                                                                              | Owner                                                               |
+| --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Admit at most one run on this instance; assign its handle; reject a competing start before it can modify active state | `BaseRuntime`                                                       |
+| Drive the run on the caller for `run()`, or launch it and return immediately for `start()`                            | `BaseRuntime`                                                       |
+| Deliver a stop request, expose readiness, and publish the result or failure after cleanup                             | `BaseRuntime`                                                       |
+| Decide what setup makes this backend ready, perform the work, observe cancellation, and unwind resources it acquired  | Subclass implementing `_execute(run)`                               |
+| Choose tick rates, group ordering, threads/processes, input freshness, and trace data                                 | `GraphExecutor` for a graph; the loop author for a handwritten loop |
+| Choose devices and models, hold the follower, authorize a handoff, or decide whether to save an episode               | Device owner, specialized runtime, or host application              |
 
-A useful test: **would a handwritten loop that samples a temperature sensor need this feature simply to start and stop correctly?** A run identity and a cancellation signal pass that test. An action queue, `fps`, graph ports, a device registry and an episode writer do not. In particular, one active run *per runtime* does not guarantee one writer *per robot* across two runtime instances. The follower owner enforces the latter.
+A useful test: **would a handwritten loop that samples a temperature sensor need this feature simply to start and stop correctly?** A run identity and a cancellation signal pass that test. An action queue, `fps`, graph ports, a device registry and an episode writer do not. In particular, one active run _per runtime_ does not guarantee one writer _per robot_ across two runtime instances. The follower owner enforces the latter.
 
 ## What the caller sees
 
