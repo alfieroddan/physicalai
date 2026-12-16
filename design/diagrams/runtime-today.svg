@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 876" width="1024" height="876" role="img" aria-labelledby="title desc">
+  <title id="title">01 · Current physicalai library</title>
+  <desc id="desc">All ten packages. The RobotRuntime coordinator, action sources, runtime callbacks and associated run command are red. Independent class families and utilities are green.</desc>
+  <style>
+    text { font-family: 'DejaVu Sans', sans-serif; font-size: 16px; fill: #10553e }
+    .heading { font-size: 22px; font-weight: bold; fill: #182c42 }
+    .section { font-size: 17px; font-weight: bold; fill: #40556e }
+    .name { font-weight: bold }
+    rect { fill: #e5f7ee; stroke: #66b994 }
+    .red rect { fill: #ffebeb; stroke: #df7979 }
+    .red text { fill: #962535 }
+  </style>
+  <rect width="1024" height="876" style="fill:#f6f8fc;stroke:none"/>
+  <text class="heading" x="24" y="40">01   /   physicalai today</text>
+  <rect x="680" y="25" width="18" height="18"/><text x="708" y="40" class="name">Atomic</text>
+  <g class="red">
+    <rect x="824" y="25" width="18" height="18"/><text x="852" y="40" class="name">Non-atomic</text>
+  </g>
+
+  <text class="section" x="24" y="83">physicalai.runtime</text>
+  <g class="red" transform="translate(24 98)">
+    <rect width="316" height="102"/>
+    <text class="name" x="16" y="29">RobotRuntime</text>
+    <text x="16" y="56">Session and device lifecycle</text>
+    <text x="16" y="80">Recovery and dispatch</text>
+    <rect x="330" width="316" height="102"/>
+    <text class="name" x="346" y="29">ActionSource</text>
+    <text x="346" y="56">PolicySource</text>
+    <text x="346" y="80">TeleopSource</text>
+    <rect x="660" width="316" height="102"/>
+    <text class="name" x="676" y="29">RuntimeCallback · _CallbackBus</text>
+    <text x="676" y="56">Runtime events and callbacks</text>
+    <text x="676" y="80">Console · JSONL · Rerun</text>
+  </g>
+  <g transform="translate(24 212)">
+    <rect width="316" height="102"/>
+    <text class="name" x="16" y="29">Execution</text>
+    <text x="16" y="56">SyncExecution · AsyncExecution</text>
+    <text x="16" y="80">RTCExecution</text>
+    <rect x="330" width="316" height="102"/>
+    <text class="name" x="346" y="29">ActionQueue</text>
+    <text x="346" y="56">ChunkedActionQueue</text>
+    <text x="346" y="80">RTCActionQueue</text>
+    <rect x="660" width="316" height="102"/>
+    <text class="name" x="676" y="29">ObservationHistory</text>
+    <text x="676" y="56">ActionInterpolator · Linear</text>
+    <text x="676" y="80">ChunkSmoother · Lerp · Replace</text>
+  </g>
+
+  <text class="section" x="24" y="352">physicalai.inference</text>
+  <g transform="translate(24 367)">
+    <rect width="316" height="102"/>
+    <text class="name" x="16" y="29">InferenceModel</text>
+    <text x="16" y="56">Manifest · ComponentRegistry</text>
+    <text x="16" y="80">InferenceRunner · SinglePass</text>
+    <rect x="330" width="316" height="102"/>
+    <text class="name" x="346" y="29">RuntimeAdapter</text>
+    <text x="346" y="56">OpenVINOAdapter · ONNXAdapter</text>
+    <text x="346" y="80">Preprocessor · Postprocessor</text>
+    <rect x="660" width="316" height="102"/>
+    <text class="name" x="676" y="29">RemoteInferenceModel</text>
+    <text x="676" y="56">InferenceServer</text>
+    <text x="676" y="80">Callback · latency and throughput</text>
+  </g>
+
+  <text class="section" x="24" y="507">Devices and transport</text>
+  <g transform="translate(24 522)">
+    <rect width="316" height="126"/>
+    <text class="name" x="16" y="29">physicalai.capture</text>
+    <text x="16" y="56">Camera · Frame · SyncedFrames</text>
+    <text x="16" y="80">UVCCamera · RealSenseCamera</text>
+    <text x="16" y="104">BaslerCamera · IPCamera</text>
+    <rect x="330" width="316" height="126"/>
+    <text class="name" x="346" y="29">physicalai.robot</text>
+    <text x="346" y="56">Robot · RobotObservation</text>
+    <text x="346" y="80">CompositeRobot · BimanualRobot</text>
+    <text x="346" y="104">Driver plugins · verification</text>
+    <rect x="660" width="316" height="126"/>
+    <text class="name" x="676" y="29">physicalai.transport</text>
+    <text x="676" y="56">Codecs · Zenoh helpers</text>
+    <text x="676" y="80">capture.transport · SharedCamera</text>
+    <text x="676" y="104">robot.transport · SharedRobot</text>
+  </g>
+
+  <text class="section" x="24" y="686">Tools and infrastructure</text>
+  <g transform="translate(24 701)">
+    <rect width="316" height="68"/>
+    <text class="name" x="16" y="27">physicalai.config</text><text x="16" y="51">Config · export_config</text>
+    <rect x="330" width="316" height="68"/>
+    <text class="name" x="346" y="27">physicalai.benchmark</text><text x="346" y="51">InferenceLatencyBenchmark</text>
+    <rect x="660" width="316" height="68"/>
+    <text class="name" x="676" y="27">physicalai.diagnostics</text><text x="676" y="51">LinuxCollector · Inventory · Report</text>
+    <rect y="80" width="316" height="68"/>
+    <text class="name" x="16" y="107">physicalai.isolate</text><text x="16" y="131">Environment · Provider · Session</text>
+    <rect x="330" y="80" width="316" height="68"/>
+    <text class="name" x="346" y="107">physicalai.cli</text><text x="346" y="131">SubcommandSpec · Dispatch</text>
+    <g class="red">
+      <rect x="660" y="80" width="316" height="68"/>
+      <text class="name" x="676" y="107">physicalai.cli.run</text><text x="676" y="131">Launches RobotRuntime</text>
+    </g>
+  </g>
+</svg>

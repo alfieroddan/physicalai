@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1110" width="1080" height="1110" role="img" aria-labelledby="title desc">
+  <title id="title">03 · Proposed physicalai source tree</title>
+  <desc id="desc">Two columns of sibling packages under runtime/src/physicalai. Camera, robot, inference, config and transport are on the left. VLA, RL, depth, pose, SLAM, mapping, planning, kinematics and tools are on the right. The VLA loop lives in vla/loop.py and its execution strategies in vla/execution/.</desc>
+  <style>
+    text { font-family: 'DejaVu Sans Mono', monospace; font-size: 17px; fill: #21354e }
+    .title, .note, tspan { font-family: 'DejaVu Sans', sans-serif }
+    .title { font-size: 22px; font-weight: bold }
+    .note, tspan { font-size: 16px; fill: #50647c; font-weight: normal }
+    .existing { fill: #106345; font-weight: bold }
+    .proposed { fill: #204fba; font-weight: bold }
+    .root { fill: white; font-weight: bold; font-size: 19px; text-anchor: middle }
+    path { fill: none; stroke: #9cafc4; stroke-width: 1.5 }
+  </style>
+  <rect width="1080" height="1110" fill="#f6f8fc"/>
+  <text class="title" x="26" y="40">03   /   Proposed package layout</text>
+  <rect x="669" y="25" width="16" height="16" fill="#106345"/>
+  <text class="note" x="695" y="40">Existing</text>
+  <rect x="808" y="25" width="16" height="16" fill="#204fba"/>
+  <text class="note" x="834" y="40">New or reorganized</text>
+
+  <rect x="371" y="66" width="338" height="46" rx="6" fill="#21354e"/>
+  <text class="root" x="540" y="96">runtime/src/physicalai/</text>
+  <path d="M540 112V130H28V152 M540 130H554V152"/>
+
+  <!-- Both branches are directories under the same namespace. -->
+  <g transform="translate(28 152)">
+    <path d="M0 0V812h18 M0 0h18 M0 224h18 M0 476h18 M0 756h18"/>
+    <g>
+      <text class="proposed" x="26" y="6">camera/ <tspan>formerly capture/</tspan></text>
+      <path d="M32 14V196h18 M32 28h18 M32 56h18 M32 84h18 M32 112h18 M32 140h18 M32 168h18"/>
+      <text x="58" y="34">camera.py <tspan>Camera</tspan></text>
+      <text x="58" y="62">frame.py <tspan>Frame</tspan></text>
+      <text x="58" y="90">discovery.py</text>
+      <text x="58" y="118">factory.py</text>
+      <text x="58" y="146">multi.py <tspan>SyncedFrames</tspan></text>
+      <text x="58" y="174">cameras/ <tspan>UVC · RealSense · Basler · IP</tspan></text>
+      <text x="58" y="202">transport/ <tspan>SharedCamera</tspan></text>
+    </g>
+    <g transform="translate(0 224)">
+      <text class="existing" x="26" y="6">robot/</text>
+      <path d="M32 14V224h18 M32 28h18 M32 56h18 M32 84h18 M32 112h18 M32 140h18 M32 168h18 M32 196h18"/>
+      <text x="58" y="34">interface.py <tspan>Robot · RobotObservation</tspan></text>
+      <text x="58" y="62">connect.py</text>
+      <text x="58" y="90">composite.py <tspan>CompositeRobot</tspan></text>
+      <text x="58" y="118">plugins.py</text>
+      <text x="58" y="146">verify.py</text>
+      <text x="58" y="174">so101/</text>
+      <text x="58" y="202">trossen/</text>
+      <text x="58" y="230">transport/ <tspan>SharedRobot</tspan></text>
+    </g>
+    <g transform="translate(0 476)">
+      <text class="existing" x="26" y="6">inference/</text>
+      <path d="M32 14V252h18 M32 28h18 M32 56h18 M32 84h18 M32 112h18 M32 140h18 M32 168h18 M32 196h18 M32 224h18"/>
+      <text x="58" y="34">model.py <tspan>InferenceModel</tspan></text>
+      <text x="58" y="62">manifest.py <tspan>Manifest</tspan></text>
+      <text x="58" y="90">component_factory.py</text>
+      <text x="58" y="118">adapters/ <tspan>OpenVINO · ONNX</tspan></text>
+      <text x="58" y="146">runners/</text>
+      <text x="58" y="174">preprocessors/</text>
+      <text x="58" y="202">postprocessors/</text>
+      <text x="58" y="230">callbacks/</text>
+      <text x="58" y="258">remote/ <tspan>RemoteInferenceModel</tspan></text>
+    </g>
+    <g transform="translate(0 756)">
+      <text class="existing" x="26" y="6">config/</text>
+      <path d="M32 14V28h18"/>
+      <text x="58" y="34">base.py <tspan>Config</tspan></text>
+    </g>
+    <g transform="translate(0 812)">
+      <text class="existing" x="26" y="6">transport/</text>
+      <path d="M32 14V56h18 M32 28h18"/>
+      <text x="58" y="34">_codec.py</text>
+      <text x="58" y="62">_zenoh.py</text>
+    </g>
+  </g>
+
+  <g transform="translate(554 152)">
+    <path d="M0 0V868h18 M0 0h18 M0 364h18 M0 420h18 M0 476h18 M0 532h18 M0 588h18 M0 644h18 M0 700h18 M0 756h18 M0 784h18 M0 812h18"/>
+    <text class="proposed" x="26" y="6">vla/</text>
+    <path d="M32 14V168h18 M32 28h18 M32 56h18 M32 84h18 M32 112h18 M32 140h18"/>
+    <text x="58" y="34">__init__.py <tspan>Public imports</tspan></text>
+    <text x="58" y="62">loop.py <tspan>VLALoop</tspan></text>
+    <text x="58" y="90">observation_history.py <tspan>ObservationHistory</tspan></text>
+    <text x="58" y="118">interpolation.py</text>
+    <text x="58" y="146">smoothers.py</text>
+    <text x="58" y="174">execution/</text>
+    <g transform="translate(32 168)">
+      <path d="M32 14V168h18 M32 28h18 M32 56h18 M32 84h18 M32 112h18 M32 140h18"/>
+      <text x="58" y="34">base.py <tspan>Execution</tspan></text>
+      <text x="58" y="62">sync.py <tspan>SyncExecution</tspan></text>
+      <text x="58" y="90">async_execution.py <tspan>AsyncExecution</tspan></text>
+      <text x="58" y="118">rtc.py <tspan>RTCExecution</tspan></text>
+      <text x="58" y="146">queue.py <tspan>ActionQueue · ChunkedActionQueue</tspan></text>
+      <text x="58" y="174">rtc_queue.py <tspan>RTCActionQueue</tspan></text>
+    </g>
+    <g transform="translate(0 364)">
+      <path d="M32 14V28h18 M32 70V84h18 M32 126V140h18 M32 182V196h18 M32 238V252h18 M32 294V308h18 M32 350V364h18"/>
+      <text class="proposed" x="26" y="6">rl/</text>
+      <text x="58" y="34">locomotion.py <tspan>LocomotionPolicy</tspan></text>
+      <text class="proposed" x="26" y="62">depth/</text>
+      <text x="58" y="90">model.py <tspan>DepthModel</tspan></text>
+      <text class="proposed" x="26" y="118">pose/</text>
+      <text x="58" y="146">object_pose.py <tspan>ObjectPoseEstimator</tspan></text>
+      <text class="proposed" x="26" y="174">slam/</text>
+      <text x="58" y="202">rgbd.py <tspan>RGBDSLAM</tspan></text>
+      <text class="proposed" x="26" y="230">mapping/</text>
+      <text x="58" y="258">occupancy.py <tspan>occupancy_grid</tspan></text>
+      <text class="proposed" x="26" y="286">planning/</text>
+      <text x="58" y="314">grid.py <tspan>GridPlanner</tspan></text>
+      <text class="proposed" x="26" y="342">kinematics/</text>
+      <text x="58" y="370">chain.py <tspan>KinematicChain</tspan></text>
+    </g>
+    <g transform="translate(0 756)">
+      <text class="existing" x="26" y="6">benchmark/ <tspan>performance/inference_benchmark.py</tspan></text>
+      <text class="existing" x="26" y="34">cli/ <tspan>main.py · doctor.py · inference.py · robot.py</tspan></text>
+      <text class="existing" x="26" y="62">diagnostics/</text>
+      <path d="M32 70V84h18"/>
+      <text x="58" y="90">api.py <tspan>checks.py · models.py · render.py</tspan></text>
+      <text class="existing" x="26" y="118">isolate/ <tspan>_environment.py · _runner.py · _sources.py</tspan></text>
+    </g>
+  </g>
+  <path d="M26 1052H1054"/>
+  <text class="note" x="26" y="1086">All top-level packages are shown. Driver internals, private helpers and most __init__.py files are collapsed.</text>
+</svg>
